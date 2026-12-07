@@ -186,7 +186,8 @@ impl PlayerHandle {
             state.loading = true;
             state.buffering = false;
             state.error = None;
-            state.source = Some(if remote { "stream" } else { "cache" }.to_string());
+            let is_stream = remote || uri.starts_with("http://") || uri.starts_with("https://");
+            state.source = Some(if is_stream { "stream" } else { "cache" }.to_string());
         }
         if let Ok(mut eof) = self.eof_for.lock() {
             *eof = None;

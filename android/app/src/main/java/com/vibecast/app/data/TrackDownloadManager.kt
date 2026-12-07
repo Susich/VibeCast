@@ -52,6 +52,10 @@ object TrackDownloadManager {
     val states: StateFlow<Map<String, DownloadState>> = _states.asStateFlow()
 
     fun download(context: Context, track: OnlineTrack) {
+        if (track.isLive) {
+            updateState(track.id, DownloadState.Failed("Радиостанции доступны только для прослушивания"))
+            return
+        }
         val current = _states.value[track.id]
         if (current is DownloadState.Resolving || current is DownloadState.Downloading) {
             return

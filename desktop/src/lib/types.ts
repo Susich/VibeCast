@@ -15,6 +15,7 @@ export interface Track {
 
 export interface TrackRow extends Track {
   cached: boolean;
+  online?: OnlineTrack;
 }
 
 export interface ServerView {
@@ -201,7 +202,28 @@ export interface UpdateProgress {
   message?: string | null;
 }
 
-export type ViewKind = "tracks" | "cached" | "artists" | "albums";
+export type OnlineSource = "all" | "openverse" | "ccmixter" | "archive" | "radio" | "radio_ru";
+
+export interface OnlineTrack {
+  id: string;
+  title: string;
+  artist: string;
+  durationMs: number;
+  source: string;
+  sourceLabel: string;
+  format: string;
+  streamUrl: string;
+  archiveIdentifier?: string | null;
+  isLive: boolean;
+  license?: string | null;
+}
+
+export interface OnlineSearchResult {
+  tracks: OnlineTrack[];
+  error?: string | null;
+}
+
+export type ViewKind = "tracks" | "cached" | "artists" | "albums" | "online";
 
 export const emptyStats: LibraryStats = {
   tracks: 0,

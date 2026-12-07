@@ -368,6 +368,56 @@ pub async fn play_track(
 }
 
 #[tauri::command]
+pub async fn search_online(
+    state: State<'_, AppState>,
+    query: String,
+    source: String,
+) -> Result<crate::online::OnlineSearchResult, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(crate::online::OnlineSearchResult {
+            tracks: Vec::new(),
+            error: None,
+        });
+    }
+    Ok(crate::online::search(&state.http, trimmed, source.trim()).await)
+}
+
+#[tauri::command]
+pub async fn play_online(
+    state: State<'_, AppState>,
+    track: crate::online::OnlineTrack,
+) -> Result<PlayerState, String> {
+    let url = crate::online::resolve_stream_url(&state.http, &track).await?;
+    let parsed = url::Url::parse(&url).map_err(|_| "Недопустимый адрес потока".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Недопустимый адрес потока".to_string());
+    }
+
+    let track_model = Track {
+        id: track.id.clone(),
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.source_label.clone(),
+        album_artist: None,
+        duration_ms: track.duration_ms.max(0),
+        mime: "audio/mpeg".to_string(),
+        size: 0,
+        track_no: None,
+        year: None,
+        cover_id: None,
+        date_modified: 0,
+    };
+
+    state
+        .player
+        .play(&track_model, &url, false, None, 0.0)
+        .await?;
+
+    Ok(state.player.state())
+}
+
+#[tauri::command]
 pub async fn toggle_pause(state: State<'_, AppState>) -> Result<PlayerState, String> {
     state.player.toggle_pause().await;
     Ok(state.player.state())

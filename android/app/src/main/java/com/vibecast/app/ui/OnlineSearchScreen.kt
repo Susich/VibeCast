@@ -104,6 +104,7 @@ private val SUGGESTED_GENRES = listOf(
     "electronic",
     "hip hop",
     "jazz",
+    "русский рок",
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -681,7 +682,11 @@ private fun OnlineTrackCard(
                         if (track.durationMs > 0L) {
                             MetaBadge(text = formatOnlineDuration(track.durationMs), highlight = false)
                         }
-                        MetaBadge(text = track.fileExtension.uppercase(Locale.ROOT), highlight = true)
+                        if (track.isLive) {
+                            MetaBadge(text = "LIVE", highlight = true)
+                        } else {
+                            MetaBadge(text = track.fileExtension.uppercase(Locale.ROOT), highlight = true)
+                        }
                         if (track.sizeBytes > 0L) {
                             MetaBadge(text = formatBytes(track.sizeBytes), highlight = false)
                         }
@@ -690,57 +695,59 @@ private fun OnlineTrackCard(
 
                 Spacer(Modifier.width(8.dp))
 
-                // Compact download trigger for idle/completed/failed states
-                when (downloadState) {
-                    is DownloadState.Idle -> {
-                        Button(
-                            onClick = onDownloadClick,
-                            colors = ButtonDefaults.buttonColors(containerColor = VibeGreen),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(36.dp),
-                        ) {
+                // Compact download trigger for idle/completed/failed states (hidden for live radio streams)
+                if (!track.isLive) {
+                    when (downloadState) {
+                        is DownloadState.Idle -> {
+                            Button(
+                                onClick = onDownloadClick,
+                                colors = ButtonDefaults.buttonColors(containerColor = VibeGreen),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Скачать",
+                                    tint = Color(0xFF06210F),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Скачать",
+                                    color = Color(0xFF06210F),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        is DownloadState.Completed -> {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = "Скачать",
-                                tint = Color(0xFF06210F),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Скачать",
-                                color = Color(0xFF06210F),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Скачано",
+                                tint = VibeGreen,
+                                modifier = Modifier.size(26.dp),
                             )
                         }
-                    }
-                    is DownloadState.Completed -> {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Скачано",
-                            tint = VibeGreen,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                    is DownloadState.Failed -> {
-                        OutlinedButton(
-                            onClick = onDownloadClick,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, VibeRed.copy(alpha = 0.6f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            Text(
-                                text = "Повтор",
-                                color = VibeRed,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        is DownloadState.Failed -> {
+                            OutlinedButton(
+                                onClick = onDownloadClick,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, VibeRed.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                Text(
+                                    text = "Повтор",
+                                    color = VibeRed,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
-                    }
-                    is DownloadState.Resolving, is DownloadState.Downloading -> {
-                        // Progress row shown below
+                        is DownloadState.Resolving, is DownloadState.Downloading -> {
+                            // Progress row shown below
+                        }
                     }
                 }
             }
@@ -754,83 +761,85 @@ private fun OnlineTrackCard(
                 )
             }
 
-            when (downloadState) {
-                is DownloadState.Resolving -> {
-                    Spacer(Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        color = VibeGreen,
-                        trackColor = VibeSurfaceHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Получение ссылки на аудиофайл…",
-                        color = VibeMuted,
-                        fontSize = 11.sp,
-                    )
-                }
-
-                is DownloadState.Downloading -> {
-                    Spacer(Modifier.height(10.dp))
-                    if (downloadState.progress != null) {
-                        LinearProgressIndicator(
-                            progress = { downloadState.progress },
-                            color = VibeGreen,
-                            trackColor = VibeSurfaceHigh,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                        )
-                    } else {
+            if (!track.isLive) {
+                when (downloadState) {
+                    is DownloadState.Resolving -> {
+                        Spacer(Modifier.height(10.dp))
                         LinearProgressIndicator(
                             color = VibeGreen,
                             trackColor = VibeSurfaceHigh,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp)),
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Получение ссылки на аудиофайл…",
+                            color = VibeMuted,
+                            fontSize = 11.sp,
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    val pct = downloadState.progress?.let { "${(it * 100).toInt()}% · " } ?: ""
-                    val sizeInfo = if (downloadState.totalBytes > 0L) {
-                        "${formatBytes(downloadState.bytesRead)} / ${formatBytes(downloadState.totalBytes)}"
-                    } else {
-                        formatBytes(downloadState.bytesRead)
+
+                    is DownloadState.Downloading -> {
+                        Spacer(Modifier.height(10.dp))
+                        if (downloadState.progress != null) {
+                            LinearProgressIndicator(
+                                progress = { downloadState.progress },
+                                color = VibeGreen,
+                                trackColor = VibeSurfaceHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = VibeGreen,
+                                trackColor = VibeSurfaceHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        val pct = downloadState.progress?.let { "${(it * 100).toInt()}% · " } ?: ""
+                        val sizeInfo = if (downloadState.totalBytes > 0L) {
+                            "${formatBytes(downloadState.bytesRead)} / ${formatBytes(downloadState.totalBytes)}"
+                        } else {
+                            formatBytes(downloadState.bytesRead)
+                        }
+                        Text(
+                            text = "Скачивание: $pct$sizeInfo",
+                            color = VibeGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
-                    Text(
-                        text = "Скачивание: $pct$sizeInfo",
-                        color = VibeGreen,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
 
-                is DownloadState.Completed -> {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Сохранено в ${downloadState.folderLabel}: ${downloadState.fileName}",
-                        color = VibeGreen,
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    is DownloadState.Completed -> {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Сохранено в ${downloadState.folderLabel}: ${downloadState.fileName}",
+                            color = VibeGreen,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
 
-                is DownloadState.Failed -> {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = downloadState.message,
-                        color = VibeRed,
-                        fontSize = 11.sp,
-                    )
-                }
+                    is DownloadState.Failed -> {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = downloadState.message,
+                            color = VibeRed,
+                            fontSize = 11.sp,
+                        )
+                    }
 
-                is DownloadState.Idle -> Unit
+                    is DownloadState.Idle -> Unit
+                }
             }
         }
     }

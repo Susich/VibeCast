@@ -5,6 +5,7 @@ import { useStore } from "./store";
 import { AlbumsView, ArtistsView } from "./components/BrowseViews";
 import { ConnectModal } from "./components/ConnectModal";
 import { MiniOverlay } from "./components/MiniOverlay";
+import { OnlineSearchView } from "./components/OnlineSearchView";
 import { PlayerBar } from "./components/PlayerBar";
 import { QueuePanel } from "./components/QueuePanel";
 import { SettingsModal } from "./components/SettingsModal";
@@ -236,13 +237,19 @@ export default function App() {
         <TopBar />
         {server && !server.online && <OfflineBanner />}
         <main className="content">
-          <ViewHeader />
-          {loading && <div className="refresh-line" />}
-          <div key={`${view}-${artist ?? ""}-${album ?? ""}`} className="view-page-transition">
-            {(view === "tracks" || view === "cached") && <TrackList />}
-            {view === "artists" && <ArtistsView />}
-            {view === "albums" && <AlbumsView />}
-          </div>
+          {view === "online" ? (
+            <OnlineSearchView />
+          ) : (
+            <>
+              <ViewHeader />
+              {loading && <div className="refresh-line" />}
+              <div key={`${view}-${artist ?? ""}-${album ?? ""}`} className="view-page-transition">
+                {(view === "tracks" || view === "cached") && <TrackList />}
+                {view === "artists" && <ArtistsView />}
+                {view === "albums" && <AlbumsView />}
+              </div>
+            </>
+          )}
         </main>
       </div>
       <PlayerBar />

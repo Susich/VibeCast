@@ -18,6 +18,8 @@ enum class MusicSource(val id: String, val label: String) {
     OPENVERSE("openverse", "Openverse"),
     CCMIXTER("ccmixter", "ccMixter"),
     ARCHIVE("archive", "Archive.org"),
+    RADIO("radio", "Радио"),
+    RADIO_RU("radio_ru", "Радио РФ"),
 }
 
 data class OnlineTrack(
@@ -31,6 +33,7 @@ data class OnlineTrack(
     val fileExtension: String = "mp3",
     val downloadUrl: String,
     val archiveIdentifier: String? = null,
+    val isLive: Boolean = false,
     val license: String? = null,
 )
 
@@ -57,7 +60,12 @@ object OnlineTrackSearchService {
         }
 
         val providers: List<MusicSource> = when (source) {
-            MusicSource.ALL -> listOf(MusicSource.OPENVERSE, MusicSource.CCMIXTER, MusicSource.ARCHIVE)
+            MusicSource.ALL -> listOf(
+                MusicSource.OPENVERSE,
+                MusicSource.CCMIXTER,
+                MusicSource.ARCHIVE,
+                MusicSource.RADIO,
+            )
             else -> listOf(source)
         }
 
@@ -69,6 +77,8 @@ object OnlineTrackSearchService {
                             MusicSource.OPENVERSE -> searchOpenverse(trimmed)
                             MusicSource.CCMIXTER -> searchCcMixter(trimmed)
                             MusicSource.ARCHIVE -> searchArchive(trimmed)
+                            MusicSource.RADIO -> searchRadio(trimmed, russiaOnly = false)
+                            MusicSource.RADIO_RU -> searchRadio(trimmed, russiaOnly = true)
                             MusicSource.ALL -> emptyList()
                         }
                     }
@@ -279,6 +289,53 @@ object OnlineTrackSearchService {
                 fileExtension = "mp3",
                 downloadUrl = "",
                 archiveIdentifier = identifier,
+            )
+        }
+        return tracks
+    }
+
+    private fun searchRadio(query: String, russiaOnly: Boolean): List<OnlineTrack> {
+        val encoded = encodeQuery(query)
+        val countryParam = if (russiaOnly) "&countrycode=RU" else ""
+        val url = "https://de1.api.radio-browser.info/json/stations/search?name=$encoded&limit=20&hidebroken=true&order=clickcount&reverse=true$countryParam"
+        val text = httpGetText(url)
+        val array = JSONArray(text)
+        val tracks = ArrayList<OnlineTrack>(array.length())
+
+        for (i in 0 until array.length()) {
+            val station = array.optJSONObject(i) ?: continue
+            val streamUrl = station.optString("url_resolved", "").trim()
+                .ifBlank { station.optString("url", "").trim() }
+            if (streamUrl.isBlank()) continue
+
+            val uuid = station.optString("stationuuid", "rb_$i").trim().ifBlank { "rb_$i" }
+            val name = station.optString("name", "").trim().ifBlank { "Онлайн-радио" }
+            val country = station.optString("country", "").trim()
+                .ifBlank { if (russiaOnly) "Russia" else "Мир" }
+            val firstTag = station.optString("tags", "")
+                .split(',')
+                .firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+            val artist = if (firstTag != null) {
+                "Онлайн-радио · $country · $firstTag"
+            } else {
+                "Онлайн-радио · $country"
+            }
+            val codec = station.optString("codec", "").trim().lowercase(Locale.ROOT)
+                .ifBlank { "mp3" }
+
+            tracks += OnlineTrack(
+                id = "radio:$uuid",
+                title = name,
+                artist = artist,
+                durationMs = 0L,
+                sizeBytes = 0L,
+                source = if (russiaOnly) MusicSource.RADIO_RU else MusicSource.RADIO,
+                sourceLabel = "Radio Browser",
+                fileExtension = codec,
+                downloadUrl = streamUrl,
+                isLive = true,
             )
         }
         return tracks

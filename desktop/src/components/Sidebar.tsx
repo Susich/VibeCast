@@ -5,6 +5,7 @@ import {
   DownloadIcon,
   MusicIcon,
   RadioIcon,
+  SearchIcon,
   ServerIcon,
   SmartphoneIcon,
   UsersIcon,
@@ -93,6 +94,14 @@ export function Sidebar() {
           <DiscIcon size={18} />
           <span>Альбомы</span>
           {stats.albums > 0 && <em>{stats.albums}</em>}
+        </button>
+
+        <button
+          className={`nav-item ${view === "online" ? "active" : ""}`}
+          onClick={() => navigate("online")}
+        >
+          <SearchIcon size={18} />
+          <span>Онлайн-поиск</span>
         </button>
       </nav>
     </aside>
