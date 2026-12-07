@@ -13,7 +13,6 @@ import type {
   Facets,
   HotkeyConfig,
   LibraryStats,
-  OnlineTrack,
   OverlayState,
   PlayerState,
   SearchQuery,
@@ -90,7 +89,6 @@ interface Store {
   setSearch: (value: string) => void;
   setSort: (value: SortKey) => void;
   playTrack: (track: TrackRow, customQueue?: TrackRow[]) => void;
-  playOnline: (track: OnlineTrack, list: OnlineTrack[]) => void;
   playQueueItem: (index: number) => void;
   next: () => Promise<void>;
   prev: () => Promise<void>;
@@ -146,31 +144,6 @@ let toastCounter = 0;
 
 function updateRows(rows: TrackRow[], trackId: string, cached: boolean): TrackRow[] {
   return rows.map((row) => (row.id === trackId ? { ...row, cached } : row));
-}
-
-export function onlineToRow(t: OnlineTrack): TrackRow {
-  return {
-    id: t.id,
-    title: t.title,
-    artist: t.artist,
-    album: t.sourceLabel,
-    albumArtist: null,
-    durationMs: t.durationMs,
-    mime: "audio/mpeg",
-    size: 0,
-    trackNo: null,
-    year: null,
-    coverId: null,
-    dateModified: 0,
-    cached: false,
-    online: t,
-  };
-}
-
-function startPlayback(track: TrackRow): Promise<PlayerState> {
-  return track.online
-    ? call<PlayerState>("play_online", { track: track.online })
-    : call<PlayerState>("play_track", { trackId: track.id });
 }
 
 function sameDeviceName(saved: string, discovered: string): boolean {
@@ -415,9 +388,7 @@ export const useStore = create<Store>()((set, get) => ({
 
   navigate(view) {
     set({ view, artist: null, album: null, search: "" });
-    if (view !== "online") {
-      void get().refreshLibrary();
-    }
+    void get().refreshLibrary();
   },
 
   selectArtist(artist) {
@@ -474,13 +445,13 @@ export const useStore = create<Store>()((set, get) => ({
         position: 0,
         duration: track.durationMs / 1000,
         paused: false,
-        source: track.online ? "stream" : track.cached ? "cache" : "stream",
+        source: track.cached ? "cache" : "stream",
         loading: true,
         buffering: false,
         error: null,
       },
     });
-    void startPlayback(track)
+    void call<PlayerState>("play_track", { trackId: track.id })
       .then((player) => set({ player }))
       .catch((error) => {
         const message = errorText(error);
@@ -489,11 +460,6 @@ export const useStore = create<Store>()((set, get) => ({
         });
         get().addToast(message, "error");
       });
-  },
-
-  playOnline(track, list) {
-    const rows = list.map(onlineToRow);
-    get().playTrack(onlineToRow(track), rows);
   },
 
   playQueueItem(index) {
@@ -511,13 +477,13 @@ export const useStore = create<Store>()((set, get) => ({
         position: 0,
         duration: track.durationMs / 1000,
         paused: false,
-        source: track.online ? "stream" : track.cached ? "cache" : "stream",
+        source: track.cached ? "cache" : "stream",
         loading: true,
         buffering: false,
         error: null,
       },
     });
-    void startPlayback(track)
+    void call<PlayerState>("play_track", { trackId: track.id })
       .then((player) => set({ player }))
       .catch((error) => {
         const message = errorText(error);
@@ -978,10 +944,6 @@ export const useStore = create<Store>()((set, get) => ({
   },
 
   async cacheTrack(trackId: string) {
-    if (trackId.startsWith("online:")) {
-      get().addToast("Онлайн-треки доступны только для прослушивания", "info");
-      return;
-    }
     try {
       await call("cache_track", { trackId });
       get().addToast("Скачивание в кэш начато...", "info");
@@ -1014,10 +976,6 @@ export const useStore = create<Store>()((set, get) => ({
   },
 
   async deleteCachedTrack(trackId: string) {
-    if (trackId.startsWith("online:")) {
-      get().addToast("Онлайн-треки доступны только для прослушивания", "info");
-      return;
-    }
     try {
       const stats = await call<CacheStats>("delete_cached_track", { trackId });
       get().onTrackDeleted(trackId, stats);
@@ -1157,13 +1115,6 @@ export const useStore = create<Store>()((set, get) => ({
   },
 
   loadCover(trackId) {
-    if (trackId.startsWith("online:")) {
-      const state = get();
-      if (state.covers[trackId] === undefined) {
-        set({ covers: { ...state.covers, [trackId]: "" } });
-      }
-      return;
-    }
     const state = get();
     if (state.covers[trackId] !== undefined || state.coverLoading[trackId]) return;
     set({ coverLoading: { ...state.coverLoading, [trackId]: true } });

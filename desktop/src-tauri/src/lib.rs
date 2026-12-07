@@ -7,7 +7,6 @@ mod discovery;
 mod hotkeys;
 mod models;
 mod mpv;
-mod online;
 mod state;
 
 use tauri::menu::{Menu, MenuItem};
@@ -213,8 +212,6 @@ pub fn run() {
             commands::get_app_config,
             commands::check_for_updates,
             commands::install_update,
-            commands::search_online,
-            commands::play_online,
             commands::get_equalizer,
             commands::set_equalizer,
             commands::apply_equalizer_live,
