@@ -77,6 +77,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -90,6 +91,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -118,12 +120,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vibecast.app.BuildConfig
 import com.vibecast.app.data.AppUpdateInfo
 import com.vibecast.app.data.CoverStore
 import com.vibecast.app.data.FolderInfo
 import com.vibecast.app.data.TrackSort
+import com.vibecast.app.data.UpdateInstallState
 import com.vibecast.app.data.UpdateManager
 import com.vibecast.app.service.ServerRuntime
 import com.vibecast.app.service.ServerService
@@ -1703,11 +1709,25 @@ private fun ShareAndUpdatesScreen() {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var copied by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
+    val installState by UpdateManager.installState.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                UpdateManager.retryInstallIfPermitted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -1964,17 +1984,137 @@ private fun ShareAndUpdatesScreen() {
                                     )
                                 }
                                 Spacer(Modifier.height(12.dp))
-                                Button(
-                                    onClick = {
-                                        val apkTarget = res.apkDownloadUrl ?: res.releaseUrl
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(apkTarget)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        context.startActivity(intent)
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = VibeGreen),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) {
-                                    Text("Скачать обновление (APK)", color = Color(0xFF06210F), fontWeight = FontWeight.Bold)
+                                when (val st = installState) {
+                                    is UpdateInstallState.Idle -> {
+                                        Button(
+                                            onClick = {
+                                                val apkTarget = res.apkDownloadUrl
+                                                if (!apkTarget.isNullOrBlank()) {
+                                                    UpdateManager.downloadAndInstall(context, apkTarget, res.latestVersion)
+                                                } else {
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(res.releaseUrl))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    context.startActivity(intent)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = VibeGreen),
+                                            shape = RoundedCornerShape(10.dp),
+                                        ) {
+                                            Text(
+                                                text = if (!res.apkDownloadUrl.isNullOrBlank()) "Обновить сейчас" else "Открыть релиз",
+                                                color = Color(0xFF06210F),
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+
+                                    is UpdateInstallState.Downloading -> {
+                                        if (st.progress != null) {
+                                            LinearProgressIndicator(
+                                                progress = { st.progress },
+                                                color = VibeGreen,
+                                                trackColor = VibeSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(6.dp)
+                                                    .clip(RoundedCornerShape(3.dp)),
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(
+                                                color = VibeGreen,
+                                                trackColor = VibeSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(6.dp)
+                                                    .clip(RoundedCornerShape(3.dp)),
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        val pctText = st.progress?.let { "${(it * 100).toInt()}% · " } ?: ""
+                                        val mbRead = String.format(java.util.Locale.US, "%.1f МБ", st.bytesRead / (1024.0 * 1024.0))
+                                        val mbTotal = if (st.totalBytes > 0L) {
+                                            " / " + String.format(java.util.Locale.US, "%.1f МБ", st.totalBytes / (1024.0 * 1024.0))
+                                        } else {
+                                            ""
+                                        }
+                                        Text(
+                                            text = "Скачивание обновления: $pctText$mbRead$mbTotal",
+                                            color = VibeGreen,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+
+                                    is UpdateInstallState.NeedInstallPermission -> {
+                                        Banner(
+                                            text = "Разрешите установку обновлений из этого источника в настройках Android, после чего установка продолжится автоматически.",
+                                            color = VibeAmber,
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    val settingsIntent = Intent(
+                                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                        Uri.parse("package:${context.packageName}"),
+                                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    context.startActivity(settingsIntent)
+                                                },
+                                                modifier = Modifier.weight(1f).height(42.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = VibeGreen),
+                                                shape = RoundedCornerShape(10.dp),
+                                            ) {
+                                                Text("Разрешить установку", color = Color(0xFF06210F), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { UpdateManager.retryInstallIfPermitted(context) },
+                                                modifier = Modifier.height(42.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                            ) {
+                                                Text("Установить", color = VibeText, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+
+                                    is UpdateInstallState.Installing -> {
+                                        LinearProgressIndicator(
+                                            color = VibeGreen,
+                                            trackColor = VibeSurface,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp)),
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = "Установка обновления и перезапуск…",
+                                            color = VibeGreen,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+
+                                    is UpdateInstallState.Failed -> {
+                                        Banner(text = st.message, color = VibeRed)
+                                        Spacer(Modifier.height(10.dp))
+                                        Button(
+                                            onClick = {
+                                                val apkTarget = res.apkDownloadUrl
+                                                if (!apkTarget.isNullOrBlank()) {
+                                                    UpdateManager.downloadAndInstall(context, apkTarget, res.latestVersion)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth().height(42.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = VibeGreen),
+                                            shape = RoundedCornerShape(10.dp),
+                                        ) {
+                                            Text("Повторить", color = Color(0xFF06210F), fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }

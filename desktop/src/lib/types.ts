@@ -188,7 +188,17 @@ export interface UpdateInfo {
   latestVersion: string;
   releaseUrl: string;
   downloadUrl?: string | null;
+  assetName?: string | null;
+  isInstaller?: boolean;
   releaseNotes?: string | null;
+}
+
+export interface UpdateProgress {
+  stage: "downloading" | "installing" | "restarting" | "error";
+  downloaded: number;
+  total: number;
+  percent?: number | null;
+  message?: string | null;
 }
 
 export type ViewKind = "tracks" | "cached" | "artists" | "albums";

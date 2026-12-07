@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 
-import { call } from "../lib/api";
+import { call, listen } from "../lib/api";
 import { formatBytes, formatCount } from "../lib/format";
 import { useStore } from "../store";
 import { THEMES } from "../themes";
-import type { CacheStats, HotkeyConfig, UpdateInfo } from "../lib/types";
+import type { CacheStats, HotkeyConfig, UpdateInfo, UpdateProgress } from "../lib/types";
+import packageJson from "../../package.json";
 import { DownloadIcon, FolderIcon, PaletteIcon, ServerIcon, SpinnerIcon, TrashIcon, XIcon, CheckIcon, RefreshIcon } from "./Icons";
 
 const DEFAULT_HOTKEYS: HotkeyConfig = {
@@ -236,8 +237,11 @@ export function SettingsModal() {
   const hotkeysEnabled = settings.hotkeys?.enabled ?? true;
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateInfo | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const appVersion = updateResult?.currentVersion ?? packageJson.version;
 
   useEffect(() => {
     if (!open) return;
@@ -245,6 +249,32 @@ export function SettingsModal() {
     void call<CacheStats>("cache_stats")
       .then(setCache)
       .catch(() => undefined);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    let unlistenFn: (() => void) | null = null;
+    void listen<UpdateProgress>("update://progress", (payload) => {
+      if (!active) return;
+      setUpdateProgress(payload);
+      if (payload.stage === "error") {
+        setInstallingUpdate(false);
+        if (payload.message) {
+          setUpdateError(payload.message);
+        }
+      }
+    }).then((unlisten) => {
+      if (active) {
+        unlistenFn = unlisten;
+      } else {
+        unlisten();
+      }
+    });
+    return () => {
+      active = false;
+      unlistenFn?.();
+    };
   }, [open]);
 
   useEffect(() => {
@@ -765,22 +795,23 @@ export function SettingsModal() {
               <section className="settings-section">
                 <div className="section-title">
                   <span>Обновления</span>
-                  <span className="muted">v0.2.16</span>
+                  <span className="muted">v{appVersion}</span>
                 </div>
                 <div className="update-box">
                   <div className="update-status-row">
                     <div>
-                      <b>Версия приложения: v0.2.16</b>
+                      <b>Версия приложения: v{appVersion}</b>
                       <p className="muted" style={{ margin: "4px 0 0 0", fontSize: 13 }}>
-                        Автоматическая проверка свежих релизов с GitHub
+                        Автоматическая проверка и бесшовное обновление с GitHub
                       </p>
                     </div>
                     <button
                       className="primary-button compact"
-                      disabled={checkingUpdate}
+                      disabled={checkingUpdate || installingUpdate}
                       onClick={async () => {
                         setCheckingUpdate(true);
                         setUpdateError(null);
+                        setUpdateProgress(null);
                         try {
                           const res = await call<UpdateInfo>("check_for_updates");
                           setUpdateResult(res);
@@ -806,20 +837,95 @@ export function SettingsModal() {
                     <div style={{ marginTop: 12 }}>
                       {updateResult.hasUpdate ? (
                         <div className="update-card-new" style={{ padding: "12px 14px", borderRadius: 8, background: "rgba(74, 222, 128, 0.12)", border: "1px solid rgba(74, 222, 128, 0.3)" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                             <b style={{ color: "var(--accent, #4ade80)" }}>
                               Доступна новая версия: v{updateResult.latestVersion}!
                             </b>
-                            <a
-                              className="primary-button compact"
-                              href={updateResult.downloadUrl || updateResult.releaseUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ textDecoration: "none" }}
-                            >
-                              Скачать обновление
-                            </a>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              {updateResult.downloadUrl && (
+                                <button
+                                  type="button"
+                                  className="primary-button compact"
+                                  disabled={installingUpdate}
+                                  onClick={async () => {
+                                    if (!updateResult.downloadUrl) return;
+                                    setInstallingUpdate(true);
+                                    setUpdateError(null);
+                                    setUpdateProgress({
+                                      stage: "downloading",
+                                      downloaded: 0,
+                                      total: 0,
+                                      percent: 0,
+                                      message: "Запуск загрузки обновления…",
+                                    });
+                                    try {
+                                      await call("install_update", {
+                                        downloadUrl: updateResult.downloadUrl,
+                                        isInstaller: Boolean(updateResult.isInstaller),
+                                        assetName: updateResult.assetName ?? null,
+                                      });
+                                    } catch (err: any) {
+                                      setInstallingUpdate(false);
+                                      setUpdateError(String(err));
+                                    }
+                                  }}
+                                >
+                                  {installingUpdate ? <SpinnerIcon size={14} /> : <DownloadIcon size={14} />}
+                                  <span>{installingUpdate ? "Обновление…" : "Обновить и перезапустить"}</span>
+                                </button>
+                              )}
+                              <a
+                                className="secondary-button compact"
+                                href={updateResult.releaseUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ textDecoration: "none" }}
+                              >
+                                GitHub
+                              </a>
+                            </div>
                           </div>
+
+                          {installingUpdate && updateProgress && (
+                            <div style={{ marginTop: 10 }}>
+                              <div
+                                style={{
+                                  height: 6,
+                                  borderRadius: 999,
+                                  background: "rgba(255, 255, 255, 0.12)",
+                                  overflow: "hidden",
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    height: "100%",
+                                    width:
+                                      updateProgress.stage === "installing" || updateProgress.stage === "restarting"
+                                        ? "100%"
+                                        : `${Math.max(5, Math.round(updateProgress.percent ?? 0))}%`,
+                                    background: "var(--accent, #4ade80)",
+                                    transition: "width 120ms ease",
+                                  }}
+                                />
+                              </div>
+                              <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                                {updateProgress.stage === "downloading" && (
+                                  <>
+                                    Скачивание
+                                    {updateProgress.percent != null ? `: ${Math.round(updateProgress.percent)}%` : "…"}
+                                    {updateProgress.total > 0
+                                      ? ` (${formatBytes(updateProgress.downloaded)} / ${formatBytes(updateProgress.total)})`
+                                      : updateProgress.downloaded > 0
+                                      ? ` (${formatBytes(updateProgress.downloaded)})`
+                                      : ""}
+                                  </>
+                                )}
+                                {updateProgress.stage === "installing" && (updateProgress.message || "Установка обновления…")}
+                                {updateProgress.stage === "restarting" && (updateProgress.message || "Перезапуск VibeCast…")}
+                              </div>
+                            </div>
+                          )}
+
                           {updateResult.releaseNotes && (
                             <p className="muted" style={{ margin: "8px 0 0 0", fontSize: 12, whiteSpace: "pre-line" }}>
                               {updateResult.releaseNotes}
@@ -838,7 +944,7 @@ export function SettingsModal() {
 
               <section className="settings-section about-section">
                 <div>
-                  <b>VibeCast 0.2.16</b>
+                  <b>VibeCast {appVersion}</b>
                   <small>Android → Windows / Linux / macOS · HTTP в локальной сети</small>
                 </div>
                 <span className="about-badge">MVP</span>

@@ -211,6 +211,7 @@ pub fn run() {
             commands::get_overlay_state,
             commands::get_app_config,
             commands::check_for_updates,
+            commands::install_update,
             commands::get_equalizer,
             commands::set_equalizer,
             commands::apply_equalizer_live,

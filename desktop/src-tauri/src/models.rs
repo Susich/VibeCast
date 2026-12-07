@@ -389,6 +389,18 @@ pub struct UpdateInfo {
     pub latest_version: String,
     pub release_url: String,
     pub download_url: Option<String>,
+    pub asset_name: Option<String>,
+    pub is_installer: bool,
     pub release_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub percent: Option<f64>,
+    pub message: Option<String>,
 }
 

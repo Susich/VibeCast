@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::catalog::{self, normalize_base};
 use crate::models::{
     AppConfig, Bootstrap, CacheStats, Facets, LibraryStats, OverlayState, PlayerState, RemoteCommand, SearchQuery,
-    SearchResult, ServerSession, ServerView, Settings, Toast, Track, TrackRow, UpdateInfo,
+    SearchResult, ServerSession, ServerView, Settings, Toast, Track, TrackRow, UpdateInfo, UpdateProgress,
 };
 use crate::state::AppState;
 
@@ -1615,6 +1615,96 @@ async fn remote_state_sync_loop(app: AppHandle, generation: u64) {
     }
 }
 
+fn is_installed_windows_app() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if let Some(parent) = exe.parent() {
+        if parent.join("uninstall.exe").exists() {
+            return true;
+        }
+    }
+    let lower = exe.to_string_lossy().to_lowercase();
+    lower.contains("\\program files") || lower.contains("\\appdata\\local\\vibecast")
+}
+
+fn pick_windows_asset(
+    assets: &[serde_json::Value],
+    prefer_installer: bool,
+) -> Option<(String, String, bool)> {
+    let mut installer: Option<(String, String)> = None;
+    let mut portable: Option<(String, String)> = None;
+
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let lower = name.to_lowercase();
+        if !lower.ends_with(".exe") {
+            continue;
+        }
+        if lower.ends_with("-setup.exe") {
+            if installer.is_none() {
+                installer = Some((url.to_string(), name.to_string()));
+            }
+        } else if lower == "vibecast.exe" || portable.is_none() {
+            portable = Some((url.to_string(), name.to_string()));
+        }
+    }
+
+    if prefer_installer {
+        installer
+            .map(|(u, n)| (u, n, true))
+            .or_else(|| portable.map(|(u, n)| (u, n, false)))
+    } else {
+        portable
+            .map(|(u, n)| (u, n, false))
+            .or_else(|| installer.map(|(u, n)| (u, n, true)))
+    }
+}
+
+fn is_allowed_update_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        parsed.host_str(),
+        Some("github.com")
+            | Some("objects.githubusercontent.com")
+            | Some("release-assets.githubusercontent.com")
+    )
+}
+
+fn emit_update_progress(
+    app: &AppHandle,
+    stage: &str,
+    downloaded: u64,
+    total: u64,
+    message: Option<String>,
+) {
+    let percent = if total > 0 {
+        Some(((downloaded as f64 / total as f64) * 100.0).clamp(0.0, 100.0))
+    } else {
+        None
+    };
+    let _ = app.emit(
+        "update://progress",
+        UpdateProgress {
+            stage: stage.to_string(),
+            downloaded,
+            total,
+            percent,
+            message,
+        },
+    );
+}
+
 #[tauri::command]
 pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
     let client = &state.http;
@@ -1641,6 +1731,8 @@ pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo,
             latest_version: current_version,
             release_url: "https://github.com/Susich/VibeCast".to_string(),
             download_url: None,
+            asset_name: None,
+            is_installer: false,
             release_notes: Some("У вас установлена актуальная версия.".to_string()),
         });
     }
@@ -1649,37 +1741,307 @@ pub async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateInfo,
         return Err(format!("GitHub API вернул статус {}", response.status().as_u16()));
     }
 
-    let json: serde_json::Value = response
+    let latest_json: serde_json::Value = response
         .json()
         .await
         .map_err(|e| format!("Неверный ответ GitHub API: {e}"))?;
 
-    let tag_name = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim_start_matches('v').to_string();
-    let release_url = json.get("html_url").and_then(|v| v.as_str()).unwrap_or("https://github.com/Susich/VibeCast").to_string();
-    let release_notes = json.get("body").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let prefer_installer = is_installed_windows_app();
+    let mut target_release = latest_json.clone();
+    let mut picked = target_release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| pick_windows_asset(assets, prefer_installer));
 
-    let mut download_url = None;
-    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
-        for asset in assets {
-            if let Some(name) = asset.get("name").and_then(|v| v.as_str()) {
-                if name.ends_with(".exe") {
-                    download_url = asset.get("browser_download_url").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    break;
+    // Если последний релиз содержит только APK (без Windows .exe), ищем последний релиз для ПК.
+    if picked.is_none() {
+        if let Ok(list_resp) = client
+            .get("https://api.github.com/repos/Susich/VibeCast/releases?per_page=10")
+            .header("User-Agent", format!("VibeCast-Desktop/{}", current_version))
+            .header("Accept", "application/vnd.github.v3+json")
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+            .await
+        {
+            if list_resp.status().is_success() {
+                if let Ok(releases) = list_resp.json::<Vec<serde_json::Value>>().await {
+                    for rel in releases {
+                        if rel.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            continue;
+                        }
+                        if let Some(assets) = rel.get("assets").and_then(|v| v.as_array()) {
+                            if let Some(found) = pick_windows_asset(assets, prefer_installer) {
+                                picked = Some(found);
+                                target_release = rel;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    let has_update = is_newer_version(&tag_name, &current_version);
+    let tag_name = target_release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    let release_url = target_release
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/Susich/VibeCast")
+        .to_string();
+    let release_notes = target_release
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let (download_url, asset_name, is_installer) = match picked {
+        Some((url, name, installer)) => (Some(url), Some(name), installer),
+        None => (None, None, false),
+    };
+
+    let has_update = download_url.is_some() && is_newer_version(&tag_name, &current_version);
 
     Ok(UpdateInfo {
         has_update,
         current_version,
-        latest_version: if tag_name.is_empty() { env!("CARGO_PKG_VERSION").to_string() } else { tag_name },
+        latest_version: if tag_name.is_empty() {
+            env!("CARGO_PKG_VERSION").to_string()
+        } else {
+            tag_name
+        },
         release_url,
         download_url,
+        asset_name,
+        is_installer,
         release_notes,
     })
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    is_installer: bool,
+    asset_name: Option<String>,
+) -> Result<(), String> {
+    if !is_allowed_update_url(&download_url) {
+        return Err("Недопустимый URL обновления".to_string());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, state, is_installer, asset_name);
+        return Err("Автоматическое обновление поддерживается только на Windows".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use base64::Engine as _;
+        use std::os::windows::process::CommandExt;
+        use tokio::io::AsyncWriteExt;
+
+        emit_update_progress(
+            &app,
+            "downloading",
+            0,
+            0,
+            Some("Подготовка к скачиванию обновления…".to_string()),
+        );
+
+        let resp = state
+            .http
+            .get(&download_url)
+            .header(
+                "User-Agent",
+                format!("VibeCast-Desktop/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .timeout(std::time::Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| {
+                let msg = format!("Ошибка загрузки обновления: {e}");
+                emit_update_progress(&app, "error", 0, 0, Some(msg.clone()));
+                msg
+            })?;
+
+        if !resp.status().is_success() {
+            let msg = format!("Сервер вернул статус {}", resp.status().as_u16());
+            emit_update_progress(&app, "error", 0, 0, Some(msg.clone()));
+            return Err(msg);
+        }
+
+        let total = resp.content_length().unwrap_or(0);
+        let update_dir = std::env::temp_dir().join("vibecast-update");
+        tokio::fs::create_dir_all(&update_dir).await.map_err(|e| {
+            let msg = format!("Не удалось создать временную папку: {e}");
+            emit_update_progress(&app, "error", 0, total, Some(msg.clone()));
+            msg
+        })?;
+
+        let raw_name = asset_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if is_installer {
+                "VibeCast-setup.exe"
+            } else {
+                "vibecast.exe"
+            });
+        let safe_name: String = raw_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let target_path = update_dir.join(if safe_name.is_empty() {
+            "vibecast-update.exe".to_string()
+        } else {
+            safe_name
+        });
+
+        let mut file = tokio::fs::File::create(&target_path).await.map_err(|e| {
+            let msg = format!("Не удалось создать файл обновления: {e}");
+            emit_update_progress(&app, "error", 0, total, Some(msg.clone()));
+            msg
+        })?;
+
+        let mut stream = resp.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut last_emit = std::time::Instant::now();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| {
+                let msg = format!("Ошибка при загрузке файла: {e}");
+                emit_update_progress(&app, "error", downloaded, total, Some(msg.clone()));
+                msg
+            })?;
+            file.write_all(&chunk).await.map_err(|e| {
+                let msg = format!("Ошибка записи на диск: {e}");
+                emit_update_progress(&app, "error", downloaded, total, Some(msg.clone()));
+                msg
+            })?;
+            downloaded += chunk.len() as u64;
+            if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+                last_emit = std::time::Instant::now();
+                emit_update_progress(&app, "downloading", downloaded, total, None);
+            }
+        }
+
+        file.flush().await.map_err(|e| format!("Ошибка сброса буфера: {e}"))?;
+        drop(file);
+
+        emit_update_progress(
+            &app,
+            "installing",
+            downloaded,
+            total.max(downloaded),
+            Some("Установка обновления…".to_string()),
+        );
+
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("Не удалось определить путь к приложению: {e}"))?;
+        let pid = std::process::id();
+        let downloaded_esc = target_path.to_string_lossy().replace('\'', "''");
+        let target_exe_esc = current_exe.to_string_lossy().replace('\'', "''");
+
+        let ps_script = if is_installer {
+            format!(
+                "$pidToWait = {pid}\n\
+                $downloaded = '{downloaded_esc}'\n\
+                $targetExe = '{target_exe_esc}'\n\
+                for ($i = 0; $i -lt 100; $i++) {{\n\
+                    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+                    Start-Sleep -Milliseconds 200\n\
+                }}\n\
+                Start-Sleep -Milliseconds 300\n\
+                Start-Process -FilePath $downloaded -ArgumentList '/S' -Wait\n\
+                Remove-Item -LiteralPath $downloaded -Force -ErrorAction SilentlyContinue\n\
+                if (Test-Path -LiteralPath $targetExe) {{\n\
+                    Start-Process -FilePath $targetExe\n\
+                }} else {{\n\
+                    $fallback = Join-Path $env:LOCALAPPDATA 'VibeCast\\VibeCast.exe'\n\
+                    if (Test-Path -LiteralPath $fallback) {{ Start-Process -FilePath $fallback }}\n\
+                }}"
+            )
+        } else {
+            format!(
+                "$pidToWait = {pid}\n\
+                $downloaded = '{downloaded_esc}'\n\
+                $targetExe = '{target_exe_esc}'\n\
+                for ($i = 0; $i -lt 100; $i++) {{\n\
+                    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\n\
+                    Start-Sleep -Milliseconds 200\n\
+                }}\n\
+                Start-Sleep -Milliseconds 300\n\
+                $copied = $false\n\
+                for ($i = 0; $i -lt 15; $i++) {{\n\
+                    try {{\n\
+                        Copy-Item -LiteralPath $downloaded -Destination $targetExe -Force -ErrorAction Stop\n\
+                        $copied = $true\n\
+                        break\n\
+                    }} catch {{\n\
+                        Start-Sleep -Milliseconds 300\n\
+                    }}\n\
+                }}\n\
+                if ($copied) {{\n\
+                    Remove-Item -LiteralPath $downloaded -Force -ErrorAction SilentlyContinue\n\
+                    Start-Process -FilePath $targetExe\n\
+                }}"
+            )
+        };
+
+        let utf16_bytes: Vec<u8> = ps_script
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let encoded_cmd = base64::engine::general_purpose::STANDARD.encode(&utf16_bytes);
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                &encoded_cmd,
+            ])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn()
+            .map_err(|e| {
+                let msg = format!("Не удалось запустить установщик: {e}");
+                emit_update_progress(&app, "error", downloaded, total, Some(msg.clone()));
+                msg
+            })?;
+
+        emit_update_progress(
+            &app,
+            "restarting",
+            downloaded,
+            total.max(downloaded),
+            Some("Перезапуск VibeCast…".to_string()),
+        );
+
+        let app_handle = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            app_handle.state::<AppState>().player.shutdown().await;
+            app_handle.exit(0);
+        });
+
+        Ok(())
+    }
 }
 
 fn is_newer_version(latest: &str, current: &str) -> bool {

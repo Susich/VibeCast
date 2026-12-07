@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "com.vibecast"
-version = "0.2.17"
+version = "0.2.18"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17
