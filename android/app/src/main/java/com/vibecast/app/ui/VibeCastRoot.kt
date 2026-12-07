@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Headphones
@@ -157,6 +158,7 @@ import kotlinx.coroutines.launch
 
 private enum class NavTab(val title: String, val icon: ImageVector) {
     PLAYER("Пульт", Icons.Rounded.Headphones),
+    DOWNLOAD("Поиск", Icons.Rounded.CloudDownload),
     SERVER("Сервер", Icons.Rounded.Sensors),
     SHARE("Ещё", Icons.Rounded.Palette),
 }
@@ -296,6 +298,7 @@ fun VibeCastRoot() {
                         NavTab.PLAYER -> RemotePlayerScreen(
                             onNavigateToServer = { selectedTab = NavTab.SERVER },
                         )
+                        NavTab.DOWNLOAD -> OnlineSearchScreen()
                         NavTab.SERVER -> StatusScreen(
                             state = state,
                             onStart = { ServerService.start(context) },
